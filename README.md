@@ -14,6 +14,7 @@ A lightweight Windows utility that displays the current sample rate reported by 
 
 ### v1.1.9
 
+- **v1.1.9 eliminates the main source of memory growth we identified in the taskbar positioning code. Under normal conditions, memory usage should stabilize over time.**
 - **0 bytes allocated** on the managed heap by the layout thread across 10,000 unchanged-layout checks and 10,000 native window geometry reads after warm-up.
 - The monitor reuses the current text position when the taskbar layout is unchanged. When needed, a short-lived helper checks for space and exits without opening the audio device.
 - Routine automatic positioning queries are at least five seconds apart. Sample rate updates still follow driver notifications or the selected polling interval.
