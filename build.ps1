@@ -36,9 +36,12 @@ $version = $versionMatch.Groups[1].Value
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination $releasePath
 Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $releasePath
 Copy-Item -LiteralPath (Join-Path $projectRoot 'NOTICE') -Destination $releasePath
-$packageFiles = @($appExe, ($appExe + '.config'), (Join-Path $releasePath 'README.md'), (Join-Path $releasePath 'LICENSE'), (Join-Path $releasePath 'NOTICE'))
+$figures = Join-Path $releasePath 'figs'
+New-Item -ItemType Directory -Path $figures -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $projectRoot 'figs\preview.png') -Destination $figures
+$packageFiles = @($figures, $appExe, ($appExe + '.config'), (Join-Path $releasePath 'README.md'), (Join-Path $releasePath 'LICENSE'), (Join-Path $releasePath 'NOTICE'))
 Compress-Archive -LiteralPath $packageFiles -DestinationPath (Join-Path $releasePath "asio-rate-monitor-v$version-win-x64.zip") -Force
-$sourceFiles = @('src','tests','README.md','LICENSE','NOTICE','build.ps1','app.manifest','app.ico','.gitignore') |
+$sourceFiles = @('src','tests','figs','README.md','LICENSE','NOTICE','build.ps1','app.manifest','app.ico','.gitignore') |
     ForEach-Object { Join-Path $projectRoot $_ }
 Compress-Archive -LiteralPath $sourceFiles -DestinationPath (Join-Path $releasePath "asio-rate-monitor-v$version-source.zip") -Force
 Write-Output ('Built: ' + $appExe)

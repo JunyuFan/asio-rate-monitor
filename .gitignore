@@ -1,0 +1,6 @@
+dist/
+artifacts/
+work/
+settings.ini
+*.user
+*.suo

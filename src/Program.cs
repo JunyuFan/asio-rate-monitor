@@ -9,6 +9,7 @@ namespace AsioRateMonitor
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--taskbar-slot") return TaskbarSlotProbe.Run();
             if (args.Length == 1 && args[0] == "--exit")
             {
                 try { using (EventWaitHandle quit = EventWaitHandle.OpenExisting(@"Local\AsioRateMonitor.Exit.v1")) quit.Set(); return 0; }

@@ -6,37 +6,54 @@ A lightweight Windows utility that displays the current sample rate reported by 
 - Event-driven updates, with selectable 1, 2, or 5 second polling and automatic fallback when notifications are unavailable.
 - Reads driver status without creating audio streams or changing audio settings.
 
-![效果图](figs/preview.png)
+![48 kHz displayed beside the weather widget on the Windows taskbar](figs/preview.png)
+
+[Download for Windows x64](https://github.com/JunyuFan/asio-rate-monitor/releases/latest)
 
 ## Updates
 
-v1.1.7
-Added a waveform icon for the Windows executable and shortcuts. The system tray icon continues to display the current sample rate.
+### v1.1.9
 
+- Reduced memory growth during long sessions with taskbar text enabled. A short-lived helper checks the space beside the Widgets button or notification area and exits without opening the audio device.
+- The monitor now reuses the current text position when the taskbar layout is unchanged. Routine automatic positioning queries are at least five seconds apart. Sample rate updates still follow driver notifications or the selected polling interval.
+- Added a positioning query count to the status window. Closing the tray menu no longer triggers a new query.
+
+### v1.1.8
+
+- Limited UI Automation queries to the taskbar button area to avoid querying the monitor’s own window. Reused the same root element and read button properties in batches.
+- Cancelled pending layout updates when taskbar text was disabled and added a memory regression test for repeated positioning.
+
+### v1.1.7
+
+Added a waveform icon for the Windows executable and shortcuts. The system tray icon continues to display the current sample rate.
 
 ## Requirements
 
-Windows 10 (1607 or later) or Windows 11, x64; .NET Framework 4.8.
+Windows 10 (1607 or later) or Windows 11 on x64, with .NET Framework 4.8.
 
-Currently only compatible with Astell&Kern (Dreamus) drivers; other ASIO drivers are unsupported.
+Only the Astell&Kern (Dreamus) USB Audio Device driver is supported. Connect one device at a time. The interface is in Simplified Chinese.
 
 ## Usage
 
-Extract the release to a writable folder and run `ASIORateMonitor.exe`. Keep its `.config` file alongside it. Right-click the tray icon to choose the update mode, toggle taskbar text, or exit; double-click to view status. Preferences are saved to `settings.ini` beside the executable.
+Extract the release to a writable folder and run `ASIORateMonitor.exe`. Keep `ASIORateMonitor.exe.config` beside it. To upgrade, exit the previous version from the tray menu and extract the new release into the same folder. Keep `settings.ini` to preserve your preferences.
 
-Taskbar text appears beside the weather widget or notification area on the primary horizontal taskbar. Placement depends on the Windows taskbar layout; the tray indicator remains available. `-- kHz` means the rate is unavailable. If event updates stop, select polling.
+Right-click the tray icon to choose the update mode or toggle taskbar text. Double-click to view status. If event updates stop, select polling. `-- kHz` means the rate is unavailable.
+
+Taskbar text appears beside the weather widget or notification area on the primary horizontal taskbar when space permits. If the widget moves and the text stays in its old position, select **重新定位任务栏文字** from the tray menu. The tray icon remains available.
 
 ## Build
 
-Run from PowerShell with no application instance running from the output folder:
+Exit any instance running from the output folder, then run the build script in PowerShell.
 
 ```powershell
 .\build.ps1
 ```
 
-The script uses the C# compiler supplied with .NET Framework, runs 35 automated checks, and creates source and portable release archives in `dist/`. No NuGet packages, ASIO SDK, or vendor header files are required.
+The script uses the C# compiler supplied with .NET Framework, runs 48 automated checks, and creates source and portable release archives in `dist/`. No NuGet packages, ASIO SDK, or vendor header files are required.
 
-Driver extensions implement `ISampleRateProvider`; event-capable providers also implement `IChangeNotifications`.
+For an optional memory regression test, run `.\artifacts\tests\RateTests.exe --layout-stress` on a Windows desktop with room for the readout.
+
+Driver extensions implement `ISampleRateProvider`. Event-capable providers also implement `IChangeNotifications`.
 
 ## License
 

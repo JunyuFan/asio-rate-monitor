@@ -18,6 +18,7 @@ namespace AsioRateMonitor
         private readonly TaskbarLayoutObserver layout;
         private readonly RegisteredWaitHandle exitWait;
         private TaskbarReadout readout;
+        private TaskbarPlacement pendingPlacement;
         private Icon currentIcon;
         private RateReading latest = new RateReading(ReadingState.Stale, 0, "正在连接 Dreamus");
         private string renderedKey;
@@ -58,9 +59,11 @@ namespace AsioRateMonitor
                 preferences.TaskbarText = !preferences.TaskbarText;
                 showText.Checked = preferences.TaskbarText;
                 preferences.Save();
+                dispatcher.WatchTaskbar(preferences.TaskbarText);
                 layout.SetEnabled(preferences.TaskbarText);
                 if (!preferences.TaskbarText)
                 {
+                    pendingPlacement = null;
                     readout.Hide();
                     layoutItem.Text = "任务栏文字已关闭";
                 }
@@ -68,7 +71,7 @@ namespace AsioRateMonitor
             menu.Items.Add(showText);
             menu.Items.Add("查看运行状态", null, delegate { ShowStatus(); });
             menu.Items.Add("立即读取一次", null, delegate { monitor.Refresh(); });
-            menu.Items.Add("重新定位任务栏文字", null, delegate { layout.Request(); });
+            menu.Items.Add("重新定位任务栏文字", null, delegate { layout.Request(true); });
             menu.Items.Add("关于", null, delegate {
                 MessageBox.Show("ASIO Rate Monitor " + typeof(TrayApp).Assembly.GetName().Version.ToString(3)
                     + "\n\n天气旁文字直接显示驱动报告的采样率，托盘图标常驻。\n事件模式在采样率或设备状态变化时读取；\n可随时切换轮询，通知不可用时也会自动保底。\n\n不创建音频流，不修改采样率或音频参数。\n退出时只释放自己的状态连接与显示窗口。",
@@ -90,19 +93,27 @@ namespace AsioRateMonitor
             monitor.Updated += OnUpdated;
             Render(latest);
             tray.Visible = true;
-            layout = new TaskbarLayoutObserver(OnPlacement);
-            layout.SetEnabled(preferences.TaskbarText);
+            layout = new TaskbarLayoutObserver(OnPlacement, preferences.TaskbarText);
             if (!preferences.TaskbarText) layoutItem.Text = "任务栏文字已关闭";
-            menu.Closed += delegate { if (!exiting) layout.Request(); };
+            menu.Closed += delegate {
+                if (exiting || pendingPlacement == null) return;
+                TaskbarPlacement next = pendingPlacement;
+                pendingPlacement = null;
+                OnPlacement(next);
+            };
+            dispatcher.Reordered += delegate { if (!exiting) readout.EnsureAboveSiblings(); };
             dispatcher.LayoutChanged += delegate(bool recreated) {
                 if (exiting) return;
                 if (recreated)
                 {
+                    pendingPlacement = null;
+                    dispatcher.WatchTaskbar(preferences.TaskbarText);
                     readout.Dispose(); readout = new TaskbarReadout(menu);
                     readout.UpdateReading(latest, monitor.ModeText);
                 }
-                layout.Request();
+                layout.Request(recreated);
             };
+            dispatcher.WatchTaskbar(preferences.TaskbarText);
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             exitWait = ThreadPool.RegisterWaitForSingleObject(exitSignal,
                 delegate { Dispatch(delegate { ExitThread(); }); }, null, Timeout.Infinite, true);
@@ -129,9 +140,10 @@ namespace AsioRateMonitor
         private void OnPlacement(TaskbarPlacement placement)
         {
             Dispatch(delegate {
-                if (exiting || menu.Visible) return;
+                if (exiting) return;
                 // A placement queued before the user disabled text must not show it again.
                 if (!preferences.TaskbarText) { readout.Hide(); return; }
+                if (menu.Visible) { pendingPlacement = placement; return; }
                 try
                 {
                     bool docked = readout.Attach(placement);
@@ -149,6 +161,7 @@ namespace AsioRateMonitor
             MessageBox.Show("ASIO Rate Monitor 正在运行\n\n当前：" + latest.Label
                 + "\n" + latest.Detail + "\n更新方式：" + monitor.ModeText
                 + "\n文字位置：" + layoutItem.Text
+                + "\n本次运行定位查询：" + layout.QueryCount + " 次"
                 + "\n\n右键托盘图标可切换更新方式、重新定位文字或退出。",
                 "ASIO Rate Monitor 运行状态", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -161,7 +174,7 @@ namespace AsioRateMonitor
                 latest = new RateReading(ReadingState.Suspended, 0, suspended ? "系统休眠，查询已暂停" : "已唤醒，正在重新读取");
                 Render(latest);
                 monitor.Suspend(suspended);
-                if (!suspended) layout.Request();
+                if (!suspended) layout.Request(true);
             });
         }
         private void Render(RateReading reading)

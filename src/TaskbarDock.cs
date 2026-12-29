@@ -1,10 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
-using System.Threading;
-using System.Windows.Automation;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -44,6 +41,16 @@ namespace AsioRateMonitor
             Rect r;
             return GetWindowRect(h, out r) ? Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom) : Rectangle.Empty;
         }
+        public static IntPtr ButtonHost(IntPtr taskbar)
+        {
+            // The readout is a direct child of Shell_TrayWnd. A descendant query on
+            // that window asks our own WinForms control for accessibility objects
+            // even if the results are later filtered by control type or process.
+            if (taskbar == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr host = FindWindowEx(taskbar, IntPtr.Zero, "Windows.UI.Composition.DesktopWindowContentBridge", null);
+            if (host == IntPtr.Zero) host = FindWindowEx(taskbar, IntPtr.Zero, "ReBarWindow32", null);
+            return host;
+        }
     }
 
     internal sealed class TaskbarPlacement
@@ -69,129 +76,6 @@ namespace AsioRateMonitor
         }
     }
 
-    // Accessibility is queried only initially or after taskbar layout events.
-    // This observer never reads the audio driver and has no periodic timer.
-    internal sealed class TaskbarLayoutObserver : IDisposable
-    {
-        private readonly AutoResetEvent requested = new AutoResetEvent(false);
-        private readonly Thread worker;
-        private readonly Action<TaskbarPlacement> updated;
-        private readonly int ownProcess = Process.GetCurrentProcess().Id;
-        private volatile bool stopping;
-        private volatile bool enabled = true;
-        private AutomationElement subscribedRoot;
-        private IntPtr subscribedWindow;
-        private Rectangle lastWeather, lastBar;
-        private readonly AutomationPropertyChangedEventHandler propertyHandler;
-        private readonly StructureChangedEventHandler structureHandler;
-        public TaskbarLayoutObserver(Action<TaskbarPlacement> updated)
-        {
-            this.updated = updated;
-            propertyHandler = delegate(object sender, AutomationPropertyChangedEventArgs args) { Changed(sender); };
-            structureHandler = delegate(object sender, StructureChangedEventArgs args) { Changed(sender); };
-            worker = new Thread(Run) { IsBackground = true, Name = "Taskbar layout events" };
-            worker.SetApartmentState(ApartmentState.MTA);
-            worker.Start();
-            Request();
-        }
-        public void Request() { if (!stopping) requested.Set(); }
-        public void SetEnabled(bool value) { enabled = value; Request(); }
-        private void Changed(object sender)
-        {
-            if (stopping) return;
-            try
-            {
-                AutomationElement element = sender as AutomationElement;
-                if (element != null && element.Current.ProcessId == ownProcess) return;
-            }
-            catch (ElementNotAvailableException) { }
-            Request();
-        }
-        private void Unsubscribe()
-        {
-            if (subscribedRoot == null) return;
-            try { Automation.RemoveAutomationPropertyChangedEventHandler(subscribedRoot, propertyHandler); } catch (Exception) { }
-            try { Automation.RemoveStructureChangedEventHandler(subscribedRoot, structureHandler); } catch (Exception) { }
-            subscribedRoot = null; subscribedWindow = IntPtr.Zero;
-        }
-        private void Run()
-        {
-            try
-            {
-                while (!stopping)
-                {
-                    requested.WaitOne();
-                    if (stopping) break;
-                    if (!enabled) { Unsubscribe(); continue; }
-                    // Coalesce one burst of shell animation/layout events.
-                    Thread.Sleep(150);
-                    requested.WaitOne(0);
-                    TaskbarPlacement placement;
-                    try { placement = Inspect(); }
-                    catch (Exception ex) { placement = new TaskbarPlacement { Detail = "任务栏定位失败：" + ex.GetType().Name }; }
-                    if (!stopping) updated(placement);
-                }
-            }
-            finally { Unsubscribe(); requested.Dispose(); }
-        }
-        private TaskbarPlacement Inspect()
-        {
-            IntPtr taskbar = TaskbarNative.FindWindow("Shell_TrayWnd", null);
-            if (taskbar == IntPtr.Zero) { Unsubscribe(); return new TaskbarPlacement { Detail = "等待任务栏启动" }; }
-            Rectangle bar = TaskbarNative.Bounds(taskbar);
-            uint dpi = TaskbarNative.GetDpiForWindow(taskbar);
-            if (dpi == 0) dpi = 96;
-            if (bar.Width < bar.Height) return new TaskbarPlacement { Detail = "当前仅支持横向任务栏，已使用备用托盘图标" };
-            AutomationElement root = AutomationElement.FromHandle(taskbar);
-            if (subscribedWindow != taskbar)
-            {
-                Unsubscribe();
-                lastWeather = Rectangle.Empty;
-                subscribedRoot = root; subscribedWindow = taskbar;
-                Automation.AddAutomationPropertyChangedEventHandler(root, TreeScope.Subtree, propertyHandler,
-                    AutomationElement.BoundingRectangleProperty, AutomationElement.IsOffscreenProperty);
-                Automation.AddStructureChangedEventHandler(root, TreeScope.Subtree, structureHandler);
-            }
-            AutomationElementCollection buttons = root.FindAll(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-            Rectangle weather = Rectangle.Empty;
-            List<Rectangle> occupied = new List<Rectangle>();
-            foreach (AutomationElement button in buttons)
-            {
-                AutomationElement.AutomationElementInformation current = button.Current;
-                if (current.ProcessId == ownProcess || current.IsOffscreen) continue;
-                System.Windows.Rect r = current.BoundingRectangle;
-                if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                Rectangle bounds = Rectangle.FromLTRB((int)r.Left, (int)r.Top, (int)r.Right, (int)r.Bottom);
-                occupied.Add(bounds);
-                if (current.AutomationId == "WidgetsButton") weather = bounds;
-            }
-            // Menus/animations can temporarily omit the widget from the UIA tree.
-            // Retain its last position while the taskbar geometry is unchanged.
-            if (!weather.IsEmpty) lastWeather = weather;
-            else if (lastBar == bar) weather = lastWeather;
-            else lastWeather = Rectangle.Empty;
-            lastBar = bar;
-            IntPtr tray = TaskbarNative.FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
-            Rectangle trayBounds = TaskbarNative.Bounds(tray);
-            if (!trayBounds.IsEmpty) occupied.Add(trayBounds);
-            Rectangle anchor = weather;
-            if (anchor.IsEmpty)
-            {
-                anchor = trayBounds;
-                if (anchor.IsEmpty) return new TaskbarPlacement { Detail = "未找到天气或通知区域，已使用备用托盘图标" };
-            }
-            int width = (int)Math.Ceiling(112 * dpi / 96.0);
-            Rectangle slot = TaskbarGeometry.Beside(bar, anchor, occupied, width, (int)Math.Ceiling(8 * dpi / 96.0));
-            if (slot.IsEmpty) return new TaskbarPlacement { Detail = "天气旁空间不足，已使用备用托盘图标" };
-            return new TaskbarPlacement {
-                Taskbar = taskbar, Bounds = slot, Dpi = dpi,
-                Detail = weather.IsEmpty ? "任务栏通知区域旁" : "任务栏天气左侧"
-            };
-        }
-        public void Dispose() { stopping = true; requested.Set(); worker.Join(1000); }
-    }
-
     internal sealed class TaskbarReadout : Form
     {
         private string label = "-- kHz";
@@ -200,8 +84,6 @@ namespace AsioRateMonitor
         private Rectangle previousBounds;
         private IntPtr attachedTaskbar;
         private bool available;
-        private IntPtr reorderHook;
-        private readonly TaskbarNative.WinEventProc reorderCallback;
         private string paintedKey;
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
@@ -221,10 +103,6 @@ namespace AsioRateMonitor
             // Shell child composition can cover ordinary GDI children even when
             // IsWindowVisible and mouse hit testing report them as present.
             // Use a per-pixel composited surface, with no color-key click-through.
-            reorderCallback = delegate(IntPtr hook, uint kind, IntPtr window, int obj, int child, uint thread, uint time) {
-                if (!IsDisposed && Visible && window == attachedTaskbar)
-                    EnsureAboveSiblings();
-            };
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         }
         protected override void OnHandleCreated(EventArgs e)
@@ -232,9 +110,9 @@ namespace AsioRateMonitor
             base.OnHandleCreated(e);
             paintedKey = null;
         }
-        private void EnsureAboveSiblings()
+        public void EnsureAboveSiblings()
         {
-            if (attachedTaskbar != IntPtr.Zero && TaskbarNative.GetWindow(attachedTaskbar, 5) != Handle)
+            if (!IsDisposed && Visible && attachedTaskbar != IntPtr.Zero && TaskbarNative.GetWindow(attachedTaskbar, 5) != Handle)
                 TaskbarNative.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002);
         }
         internal static Font CreateReadoutFont(float size)
@@ -281,11 +159,6 @@ namespace AsioRateMonitor
                 IntPtr old = TaskbarNative.SetParent(Handle, placement.Taskbar);
                 if (old == IntPtr.Zero && Marshal.GetLastWin32Error() != 0) { Hide(); return false; }
                 attachedTaskbar = placement.Taskbar;
-                if (reorderHook != IntPtr.Zero) TaskbarNative.UnhookWinEvent(reorderHook);
-                uint shellProcess;
-                TaskbarNative.GetWindowThreadProcessId(attachedTaskbar, out shellProcess);
-                // Out-of-context event delivery; no injected code and no timer.
-                reorderHook = TaskbarNative.SetWinEventHook(0x8004, 0x8004, IntPtr.Zero, reorderCallback, shellProcess, 0, 2);
                 previousBounds = Rectangle.Empty;
             }
             if (previousBounds != placement.Bounds || !Visible)
@@ -307,6 +180,11 @@ namespace AsioRateMonitor
         }
         protected override void WndProc(ref Message m)
         {
+            if ((m.Msg == 0x031A || m.Msg == 0x0015 || m.Msg == 0x001A) && Visible)
+            {
+                UpdatePalette();
+                PaintLayer();
+            }
             if (m.Msg == 0x0084) { m.Result = new IntPtr(1); return; } // HTCLIENT
             if (m.Msg == 0x0021) { m.Result = new IntPtr(3); return; } // MA_NOACTIVATE
             if (m.Msg == 0x007B) // WM_CONTEXTMENU: never forward to Explorer.
@@ -345,7 +223,6 @@ namespace AsioRateMonitor
         {
             if (disposing)
             {
-                if (reorderHook != IntPtr.Zero) { TaskbarNative.UnhookWinEvent(reorderHook); reorderHook = IntPtr.Zero; }
                 tooltip.Dispose(); Font.Dispose();
             }
             base.Dispose(disposing);
@@ -355,7 +232,49 @@ namespace AsioRateMonitor
     internal sealed class ShellMessageWindow : Form
     {
         private readonly uint taskbarCreated = TaskbarNative.RegisterWindowMessage("TaskbarCreated");
+        private readonly TaskbarNative.WinEventProc shellEvent;
+        private IntPtr watchedBar, watchedHost, locationHook, reorderHook;
         public event Action<bool> LayoutChanged;
+        public event Action Reordered;
+        public ShellMessageWindow()
+        {
+            // The tray and the button host are siblings. Track native geometry and
+            // host replacement without subscribing to accessibility events.
+            shellEvent = delegate(IntPtr hook, uint kind, IntPtr window, int obj, int child, uint thread, uint time) {
+                if (watchedBar == IntPtr.Zero || window == IntPtr.Zero) return;
+                if (hook == reorderHook && window == watchedBar)
+                {
+                    if (Reordered != null) Reordered();
+                    IntPtr host = TaskbarNative.ButtonHost(watchedBar);
+                    if (host == watchedHost) return;
+                    watchedHost = host;
+                }
+                else if (hook != locationHook || obj != 0 || child != 0 ||
+                    (window != watchedBar && TaskbarNative.GetParent(window) != watchedBar)) return;
+                if (LayoutChanged != null) LayoutChanged(false);
+            };
+        }
+        public void WatchTaskbar(bool enabled)
+        {
+            watchedBar = IntPtr.Zero;
+            if (locationHook != IntPtr.Zero) TaskbarNative.UnhookWinEvent(locationHook);
+            if (reorderHook != IntPtr.Zero) TaskbarNative.UnhookWinEvent(reorderHook);
+            locationHook = reorderHook = IntPtr.Zero;
+            if (!enabled) return;
+            IntPtr bar = TaskbarNative.FindWindow("Shell_TrayWnd", null);
+            uint shellProcess;
+            if (bar == IntPtr.Zero || TaskbarNative.GetWindowThreadProcessId(bar, out shellProcess) == 0) return;
+            watchedBar = bar;
+            watchedHost = TaskbarNative.ButtonHost(bar);
+            // EVENT_OBJECT_LOCATIONCHANGE and EVENT_OBJECT_REORDER, out of process.
+            locationHook = TaskbarNative.SetWinEventHook(0x800B, 0x800B, IntPtr.Zero, shellEvent, shellProcess, 0, 2);
+            reorderHook = TaskbarNative.SetWinEventHook(0x8004, 0x8004, IntPtr.Zero, shellEvent, shellProcess, 0, 2);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) WatchTaskbar(false);
+            base.Dispose(disposing);
+        }
         protected override void WndProc(ref Message m)
         {
             if ((uint)m.Msg == taskbarCreated || m.Msg == 0x007E || m.Msg == 0x001A)
