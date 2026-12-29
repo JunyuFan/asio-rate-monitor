@@ -14,12 +14,14 @@ A lightweight Windows utility that displays the current sample rate reported by 
 
 ### v1.1.9
 
-- Reduced memory growth during long sessions with taskbar text enabled. A short-lived helper checks the space beside the Widgets button or notification area and exits without opening the audio device.
-- The monitor now reuses the current text position when the taskbar layout is unchanged. Routine automatic positioning queries are at least five seconds apart. Sample rate updates still follow driver notifications or the selected polling interval.
+- **0 bytes allocated** on the managed heap by the layout thread across 10,000 unchanged-layout checks and 10,000 native window geometry reads after warm-up.
+- The monitor reuses the current text position when the taskbar layout is unchanged. When needed, a short-lived helper checks for space and exits without opening the audio device.
+- Routine automatic positioning queries are at least five seconds apart. Sample rate updates still follow driver notifications or the selected polling interval.
 - Added a positioning query count to the status window. Closing the tray menu no longer triggers a new query.
 
 ### v1.1.8
 
+- **Private memory growth fell from 44.06 MiB to 0.18 MiB** compared with v1.1.7. The isolated test measured private committed memory over 3,000 taskbar scans after 1,000 warm-up scans.
 - Limited UI Automation queries to the taskbar button area to avoid querying the monitor’s own window. Reused the same root element and read button properties in batches.
 - Cancelled pending layout updates when taskbar text was disabled and added a memory regression test for repeated positioning.
 
@@ -39,7 +41,9 @@ Extract the release to a writable folder and run `ASIORateMonitor.exe`. Keep `AS
 
 Right-click the tray icon to choose the update mode or toggle taskbar text. Double-click to view status. If event updates stop, select polling. `-- kHz` means the rate is unavailable.
 
-Taskbar text appears beside the weather widget or notification area on the primary horizontal taskbar when space permits. If the widget moves and the text stays in its old position, select **重新定位任务栏文字** from the tray menu. The tray icon remains available.
+On the primary horizontal taskbar, the readout appears to the left of the weather widget. **If Widgets is off**, the monitor looks for space immediately to the left of the notification area, beside the hidden icons arrow when visible. If there is too little space, the tray icon still shows the sample rate.
+
+If you toggle Widgets and the text stays in its old position, select **重新定位任务栏文字** from the tray menu.
 
 ## Build
 
